@@ -2,6 +2,7 @@ import logging
 from collections.abc import AsyncIterator
 
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import get_settings
@@ -110,10 +111,36 @@ _LOCAL_SEED_STATEMENTS: tuple[str, ...] = (
 )
 
 
+async def _ensure_database_exists(database_url: str) -> None:
+    url = make_url(database_url)
+    target_db = url.database
+    if not target_db or not target_db.replace("_", "").replace("-", "").isalnum():
+        return
+    admin_url = url.set(database="postgres")
+    admin_engine = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
+    try:
+        async with admin_engine.connect() as conn:
+            exists = await conn.scalar(
+                text("SELECT 1 FROM pg_database WHERE datname = :db_name"),
+                {"db_name": target_db},
+            )
+            if not exists:
+                await conn.execute(text(f'CREATE DATABASE "{target_db}"'))
+                logger.info("Created dedicated auth database: %s", target_db)
+    finally:
+        await admin_engine.dispose()
+
+
 async def ensure_schema_migrations() -> None:
     """Apply idempotent auth schema migrations and local user seed data."""
     try:
         settings = get_settings()
+        if settings.app_env == "local":
+            try:
+                await _ensure_database_exists(settings.database_url)
+            except Exception as db_exc:
+                logger.debug("Skipping automatic database creation: %s", db_exc)
+
         async with engine.begin() as conn:
             for statement in _SCHEMA_MIGRATION_STATEMENTS:
                 await conn.execute(text(statement))

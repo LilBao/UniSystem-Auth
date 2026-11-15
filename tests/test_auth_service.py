@@ -260,6 +260,123 @@ async def test_register_login_verify_refresh_and_role_update(auth_service: AuthS
         app.dependency_overrides.clear()
 
 
+@pytest.mark.asyncio
+async def test_login_scenarios_success_wrong_password_deactivated_and_change_password(
+    auth_service: AuthService,
+) -> None:
+    app.dependency_overrides[get_auth_service] = lambda: auth_service
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Đăng ký tài khoản để test login
+            reg_res = await client.post(
+                "/api/v1/auth/register",
+                json={
+                    "email": "login-user@example.test",
+                    "display_name": "Login Tester",
+                    "password": "Password123!",
+                },
+            )
+            assert reg_res.status_code == 201
+            user_id = reg_res.json()["user"]["id"]
+
+            # 2. Đăng nhập thành công (kể cả viết hoa/khoảng trắng ở email)
+            login_ok = await client.post(
+                "/api/v1/auth/login",
+                json={
+                    "email": "  LOGIN-USER@Example.test ",
+                    "password": "Password123!",
+                },
+            )
+            assert login_ok.status_code == 200
+            login_payload = login_ok.json()
+            assert login_payload["token_type"] == "bearer"
+            assert login_payload["user"]["email"] == "login-user@example.test"
+            assert login_payload["access_token"]
+            assert login_payload["refresh_token"]
+
+            # 3. Đăng nhập sai mật khẩu -> 401 Unauthorized
+            login_wrong_pw = await client.post(
+                "/api/v1/auth/login",
+                json={
+                    "email": "login-user@example.test",
+                    "password": "WrongPassword999!",
+                },
+            )
+            assert login_wrong_pw.status_code == 401
+            assert login_wrong_pw.json()["code"] == "unauthorized"
+
+            # 4. Đăng nhập email không tồn tại -> 401 Unauthorized
+            login_missing = await client.post(
+                "/api/v1/auth/login",
+                json={
+                    "email": "nobody@example.test",
+                    "password": "Password123!",
+                },
+            )
+            assert login_missing.status_code == 401
+            assert login_missing.json()["code"] == "unauthorized"
+
+            # 5. Đổi mật khẩu và đăng nhập lại bằng mật khẩu mới
+            user_token = login_payload["access_token"]
+            change_pw_res = await client.post(
+                "/api/v1/auth/change-password",
+                headers={"Authorization": f"Bearer {user_token}"},
+                json={
+                    "current_password": "Password123!",
+                    "new_password": "NewPassword456!",
+                },
+            )
+            assert change_pw_res.status_code == 200
+
+            old_pw_login = await client.post(
+                "/api/v1/auth/login",
+                json={
+                    "email": "login-user@example.test",
+                    "password": "Password123!",
+                },
+            )
+            assert old_pw_login.status_code == 401
+
+            new_pw_login = await client.post(
+                "/api/v1/auth/login",
+                json={
+                    "email": "login-user@example.test",
+                    "password": "NewPassword456!",
+                },
+            )
+            assert new_pw_login.status_code == 200
+
+            # 6. Admin khóa tài khoản (is_active=False) -> Đăng nhập bị từ chối 403 Forbidden
+            admin_login = await client.post(
+                "/api/v1/auth/login",
+                json={
+                    "email": "admin@example.test",
+                    "password": "Password123!",
+                },
+            )
+            admin_token = admin_login.json()["access_token"]
+
+            deactivate_res = await client.patch(
+                f"/api/v1/auth/users/{user_id}/role",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"global_role": "student", "is_active": False},
+            )
+            assert deactivate_res.status_code == 200
+
+            deactivated_login = await client.post(
+                "/api/v1/auth/login",
+                json={
+                    "email": "login-user@example.test",
+                    "password": "NewPassword456!",
+                },
+            )
+            assert deactivated_login.status_code == 403
+            assert deactivated_login.json()["code"] == "forbidden"
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_reject_refresh_token_as_access_token(test_settings: Settings) -> None:
     from app.core.authorization import create_refresh_token
 
