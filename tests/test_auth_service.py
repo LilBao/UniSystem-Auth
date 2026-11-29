@@ -390,3 +390,38 @@ def test_reject_refresh_token_as_access_token(test_settings: Settings) -> None:
     with pytest.raises(AppError) as exc_info:
         decode_token(refresh_tok, test_settings, expected_type=TokenType.ACCESS)
     assert exc_info.value.code == ErrorCode.UNAUTHORIZED
+
+
+@pytest.mark.asyncio
+async def test_validation_error_and_health_and_permissions_endpoints(
+    auth_service: AuthService,
+) -> None:
+    app.dependency_overrides[get_auth_service] = lambda: auth_service
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            health_res = await client.get("/health")
+            assert health_res.status_code == 200
+            assert health_res.json() == {"status": "ok", "service": "auth"}
+
+            # Invalid email + weak password triggers Pydantic ValueError inside exc.errors()
+            bad_reg = await client.post(
+                "/api/v1/auth/register",
+                json={
+                    "email": "not-an-email",
+                    "display_name": "Bad User",
+                    "password": "short",
+                },
+            )
+            assert bad_reg.status_code == 422
+            assert bad_reg.json()["code"] == "validation_error"
+            assert isinstance(bad_reg.json()["details"], list)
+
+            matrix_res = await client.get("/api/v1/auth/permissions/matrix")
+            assert matrix_res.status_code == 200
+            matrix_data = matrix_res.json()
+            assert "admin" in matrix_data["global_roles"]
+            assert "instructor" in matrix_data["course_roles"]
+            assert "leader" in matrix_data["group_roles"]
+    finally:
+        app.dependency_overrides.clear()

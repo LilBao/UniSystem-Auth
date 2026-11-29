@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     app_name: str = "UniSystem Auth Service"
     app_env: str = "local"
     app_port: int = 8001
+    cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
     database_url: str = "postgresql+asyncpg://dacn:dacn@localhost:5432/dacn_auth"
 
     jwt_secret_key: str = "unisystem-dev-jwt-secret-key-change-in-production-32b"

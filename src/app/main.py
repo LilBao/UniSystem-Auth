@@ -2,7 +2,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.controllers.auth_controller import router as auth_router
@@ -18,7 +20,15 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title=get_settings().app_name, version="0.1.0", lifespan=lifespan)
+_settings = get_settings()
+app = FastAPI(title=_settings.app_name, version="0.1.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 app.include_router(auth_router)
 
 
@@ -31,7 +41,7 @@ async def handle_validation_error(_: Request, exc: RequestValidationError) -> JS
             "errorCode": error.error_code,
             "code": ErrorCode.VALIDATION_ERROR.value,
             "message": error.message,
-            "details": exc.errors(),
+            "details": jsonable_encoder(exc.errors()),
         },
     )
 
